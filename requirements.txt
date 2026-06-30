@@ -1,0 +1,15 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+pydantic-settings==2.7.1
+SQLAlchemy==2.0.36
+PyMySQL==1.1.1
+cryptography==44.0.0
+langchain==0.3.13
+langchain-community==0.3.13
+langchain-core==0.3.28
+langchain-text-splitters==0.3.4
+langchain-openai==0.2.14
+qdrant-client==1.12.1
+pypdf==5.1.0
+docx2txt==0.8
