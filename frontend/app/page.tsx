@@ -67,7 +67,7 @@ type DocumentListResponse = {
   page_size: number;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8001";
 
 function formatSize(size: number) {
   if (size < 1024) return `${size} B`;

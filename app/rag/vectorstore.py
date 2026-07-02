@@ -16,6 +16,15 @@ def ensure_collection(client: QdrantClient, vector_size: int) -> None:
     collections = client.get_collections().collections
     exists = any(collection.name == settings.qdrant_collection for collection in collections)
     if exists:
+        collection = client.get_collection(collection_name=settings.qdrant_collection)
+        vectors_config = collection.config.params.vectors
+        existing_size = getattr(vectors_config, "size", None)
+        if existing_size is not None and existing_size != vector_size:
+            raise RuntimeError(
+                f"Qdrant collection '{settings.qdrant_collection}' uses vector size "
+                f"{existing_size}, but current embedding model returns {vector_size}. "
+                "Use a new QDRANT_COLLECTION or rebuild the vector store."
+            )
         return
     client.create_collection(
         collection_name=settings.qdrant_collection,
@@ -52,16 +61,17 @@ def delete_document_vectors(document_id: int) -> None:
     exists = any(collection.name == settings.qdrant_collection for collection in collections)
     if not exists:
         return
+    document_id_values = [document_id, str(document_id)]
+    conditions = [
+        FieldCondition(key=key, match=MatchValue(value=value))
+        for key in ("document_id", "metadata.document_id")
+        for value in document_id_values
+    ]
     client.delete(
         collection_name=settings.qdrant_collection,
         points_selector=FilterSelector(
             filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="document_id",
-                        match=MatchValue(value=document_id),
-                    )
-                ]
+                should=conditions,
             )
         ),
     )

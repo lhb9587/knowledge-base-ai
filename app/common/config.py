@@ -16,14 +16,16 @@ class Settings(BaseSettings):
 
     upload_dir: Path = Field(default=Path("storage/uploads"))
     vector_db_dir: Path = Field(default=Path("storage/qdrant"))
-    qdrant_collection: str = "knowledge_base"
+    qdrant_collection: str = "knowledge_base_text_embedding_v4"
 
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
+    openai_embedding_model: str = "text-embedding-3-small"
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     dashscope_api_key: str | None = None
     dashscope_model: str = "qwen-plus"
-    embedding_provider: str = "local"
+    dashscope_embedding_model: str = "text-embedding-v4"
+    embedding_provider: str = "dashscope"
 
     @property
     def cors_origins(self) -> list[str]:

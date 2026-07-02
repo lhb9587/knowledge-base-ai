@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
-from app.common.db import Conversation, Message, SessionLocal, get_db
+from app.common.db import Conversation, KnowledgeDocument, Message, SessionLocal, get_db
 from app.models.schemas import (
     ChatRequest,
     ChatResponse,
@@ -75,6 +75,37 @@ def save_assistant_message(conversation_id: int, answer: str, sources: list[Sour
         db.commit()
     finally:
         db.close()
+
+
+def normalize_document_id(document_id: Any) -> int | None:
+    try:
+        return int(document_id)
+    except (TypeError, ValueError):
+        return None
+
+
+def filter_sources_json(sources: str | None, existing_document_ids: set[int]) -> str | None:
+    if not sources:
+        return sources
+
+    try:
+        parsed = json.loads(sources)
+    except json.JSONDecodeError:
+        return sources
+
+    if not isinstance(parsed, list):
+        return sources
+
+    filtered = []
+    for source in parsed:
+        if not isinstance(source, dict):
+            continue
+        document_id = normalize_document_id(source.get("document_id"))
+        if document_id is None or document_id not in existing_document_ids:
+            continue
+        filtered.append({**source, "document_id": document_id})
+
+    return json.dumps(filtered, ensure_ascii=False)
 
 
 @router.post("", response_model=ChatResponse)
@@ -157,7 +188,21 @@ def get_conversation(conversation_id: int, db: Session = Depends(get_db)) -> Con
     conversation = db.get(Conversation, conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail="会话不存在")
-    return conversation
+    existing_document_ids = {row[0] for row in db.query(KnowledgeDocument.id).all()}
+    return ConversationDetail(
+        id=conversation.id,
+        title=conversation.title,
+        messages=[
+            {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "sources": filter_sources_json(message.sources, existing_document_ids),
+                "created_at": message.created_at,
+            }
+            for message in conversation.messages
+        ],
+    )
 
 
 @router.delete("/conversations/{conversation_id}", response_model=ConversationDeleteResponse)

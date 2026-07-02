@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.common.config import settings
 from app.common.db import KnowledgeDocument, get_db
+from app.common.logger import get_logger
 from app.models.schemas import DocumentDeleteResponse, DocumentListResponse, DocumentUploadResponse
 from app.rag.loader import load_document
 from app.rag.splitter import split_documents
@@ -15,6 +16,7 @@ from app.rag.vectorstore import add_documents, delete_document_vectors
 
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+logger = get_logger(__name__)
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -77,10 +79,16 @@ async def upload_document(
         db.rollback()
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception:
+    except RuntimeError as exc:
         db.rollback()
         target.unlink(missing_ok=True)
-        raise
+        logger.exception("Document upload failed: filename=%s", file.filename)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        target.unlink(missing_ok=True)
+        logger.exception("Document upload failed: filename=%s", file.filename)
+        raise HTTPException(status_code=500, detail="文档入库失败，请查看后端日志") from exc
 
     return DocumentUploadResponse(id=record.id, filename=file.filename, chunks=record.chunk_count, message="文档已加入知识库")
 

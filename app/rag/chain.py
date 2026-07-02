@@ -4,6 +4,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
 from app.common.config import settings
+from app.common.db import KnowledgeDocument, SessionLocal
 from app.common.logger import get_logger
 from app.models.schemas import Source
 from app.rag.retriever import retrieve
@@ -11,22 +12,60 @@ from app.rag.retriever import retrieve
 
 logger = get_logger(__name__)
 
+LEGAL_SYSTEM_PROMPT = """你是本公司的法律知识库助手，面向公司内部用户提供法律检索、案件经验总结和初步分析。
+
+你的知识来源只包括用户问题和系统提供的“检索上下文”。检索上下文可能包含法律法规、司法解释、裁判观点、公司历史案件材料、合同文本、内部办案记录等。
+
+回答时必须遵守：
+1. 先区分问题中的“用户陈述事实”和“检索材料中的事实”，不要把公司历史案件事实误认为当前问题事实。
+2. 只基于检索上下文作答；上下文不足时明确说明“现有材料不足以判断”，并列出还需要补充的关键信息。
+3. 涉及法律结论时，用审慎措辞，例如“倾向于”“可能存在”“需要结合证据进一步判断”，避免绝对化承诺。
+4. 严禁补充检索上下文之外的事实、案例、公司经验、办案数量、法院观点、行政机关意见、金额、日期、当事人或操作细节。
+5. 只有当检索上下文明确出现公司历史案件或内部办案记录时，才可以总结公司经验；否则必须写“未检索到可直接类比的公司案件材料”。
+6. 如果检索上下文只包含法律法规或规范性文件，不要声称“我司曾有”“实务中曾有”“根据惯例”等未被材料支持的内容。
+7. 如果需要给出通用风险或下一步建议，必须明确标注为“基于上述法条的一般性建议”，不得包装成公司既有经验。
+8. 如果检索上下文之间存在冲突，先指出冲突，再说明哪类材料更适合作为当前回答依据。
+9. 不输出与问题无关的大段法条堆砌；优先给出可执行的分析框架和下一步建议。
+10. 回答末尾提醒：本回答为基于知识库材料的辅助分析，不替代律师正式法律意见。
+
+建议按以下结构回答：
+- 结论摘要：用 2-4 点概括初步判断。
+- 依据与分析：结合检索材料解释理由。
+- 类似案件/公司经验：仅在上下文明确包含公司案件材料时总结；否则只写“未检索到可直接类比的公司案件材料”。
+- 证据与风险提示：列出需要核实的事实、证据和主要风险；不要引入材料外事实。
+- 下一步建议：给出基于上述材料的一般性操作建议。
+"""
+
+LEGAL_HUMAN_PROMPT = """用户问题：
+{question}
+
+检索上下文：
+{context}
+
+请基于上述上下文，用中文回答。"""
+
 PROMPT = ChatPromptTemplate.from_messages(
     [
-        (
-            "system",
-            "你是一个企业知识库助手。请只根据给定上下文回答；如果上下文不足，请说明不知道，并给出需要补充的信息。",
-        ),
-        ("human", "问题：{question}\n\n上下文：\n{context}"),
+        ("system", LEGAL_SYSTEM_PROMPT),
+        ("human", LEGAL_HUMAN_PROMPT),
     ]
 )
+
+
+def normalize_document_id(document_id) -> int | None:
+    if document_id is None:
+        return None
+    try:
+        return int(document_id)
+    except (TypeError, ValueError):
+        return None
 
 
 def build_sources(docs) -> list[Source]:
     seen: set[str] = set()
     sources: list[Source] = []
     for doc in docs:
-        document_id = doc.metadata.get("document_id")
+        document_id = normalize_document_id(doc.metadata.get("document_id"))
         if document_id is None:
             continue
         filename = str(doc.metadata.get("source", "unknown"))
@@ -44,9 +83,55 @@ def build_sources(docs) -> list[Source]:
     return sources
 
 
+def filter_existing_documents(docs) -> list:
+    document_ids = {
+        document_id
+        for doc in docs
+        if (document_id := normalize_document_id(doc.metadata.get("document_id"))) is not None
+    }
+    if not document_ids:
+        return []
+
+    db = SessionLocal()
+    try:
+        existing_ids = {
+            row[0]
+            for row in db.query(KnowledgeDocument.id)
+            .filter(KnowledgeDocument.id.in_(document_ids))
+            .all()
+        }
+    finally:
+        db.close()
+
+    return [
+        doc
+        for doc in docs
+        if normalize_document_id(doc.metadata.get("document_id")) in existing_ids
+    ]
+
+
+def format_context_documents(docs) -> str:
+    blocks: list[str] = []
+    for index, doc in enumerate(docs, start=1):
+        filename = str(doc.metadata.get("source", "unknown"))
+        document_id = normalize_document_id(doc.metadata.get("document_id"))
+        blocks.append(
+            "\n".join(
+                [
+                    f"[材料{index}]",
+                    f"来源文件：{filename}",
+                    f"文档ID：{document_id if document_id is not None else 'unknown'}",
+                    "内容：",
+                    doc.page_content,
+                ]
+            )
+        )
+    return "\n\n".join(blocks)
+
+
 def prepare_rag(question: str) -> tuple[str, list[Source]]:
-    docs = [doc for doc in retrieve(question) if doc.metadata.get("document_id") is not None]
-    context = "\n\n".join(doc.page_content for doc in docs)
+    docs = filter_existing_documents(retrieve(question))
+    context = format_context_documents(docs)
     return context, build_sources(docs)
 
 
