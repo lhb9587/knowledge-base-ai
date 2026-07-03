@@ -6,6 +6,7 @@ from qdrant_client.models import Distance, FieldCondition, Filter, FilterSelecto
 
 from app.common.config import settings
 from app.rag.embedding import get_embeddings
+from app.rag.sparse import ScoredDocument
 
 
 def get_client() -> QdrantClient:
@@ -47,6 +48,8 @@ def add_documents(documents: list[Document]) -> int:
                 "content": document.page_content,
                 "metadata": document.metadata,
                 "document_id": document.metadata.get("document_id"),
+                "chunk_index": document.metadata.get("chunk_index"),
+                "source": document.metadata.get("source"),
             },
         )
         for document, vector in zip(documents, vectors)
@@ -78,6 +81,10 @@ def delete_document_vectors(document_id: int) -> None:
 
 
 def similarity_search(question: str, k: int = 4) -> list[Document]:
+    return [hit.document for hit in similarity_search_with_score(question, k=k)]
+
+
+def similarity_search_with_score(question: str, k: int = 20) -> list[ScoredDocument]:
     embeddings = get_embeddings()
     vector = embeddings.embed_query(question)
     client = get_client()
@@ -88,10 +95,47 @@ def similarity_search(question: str, k: int = 4) -> list[Document]:
         limit=k,
     )
     return [
-        Document(
-            page_content=str(hit.payload.get("content", "")),
-            metadata=dict(hit.payload.get("metadata", {})),
+        ScoredDocument(
+            document=Document(
+                page_content=str(hit.payload.get("content", "")),
+                metadata={
+                    **dict(hit.payload.get("metadata", {})),
+                    "dense_score": float(hit.score),
+                },
+            ),
+            score=float(hit.score),
         )
         for hit in hits
         if hit.payload
     ]
+
+
+def list_all_documents() -> list[Document]:
+    client = get_client()
+    collections = client.get_collections().collections
+    exists = any(collection.name == settings.qdrant_collection for collection in collections)
+    if not exists:
+        return []
+
+    documents: list[Document] = []
+    offset = None
+    while True:
+        points, offset = client.scroll(
+            collection_name=settings.qdrant_collection,
+            limit=256,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        for point in points:
+            payload = point.payload or {}
+            documents.append(
+                Document(
+                    page_content=str(payload.get("content", "")),
+                    metadata=dict(payload.get("metadata", {})),
+                )
+            )
+        if offset is None:
+            break
+
+    return documents
